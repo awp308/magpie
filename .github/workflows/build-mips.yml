@@ -1,0 +1,76 @@
+name: Build magpie CLI mips (all variants)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [mips, mipsle, mips64, mips64le]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync upstream source
+        run: |
+          git remote add upstream https://github.com/yetone/magpie.git || true
+          git fetch --tags upstream
+          git checkout -B build upstream/main
+          VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building upstream $VERSION"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.8'
+
+      - name: Patch 32-bit bugs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          patches = [
+            ("internal/proc/peak_linux.go",
+             "return ru.Maxrss << 10",
+             "return int64(ru.Maxrss) << 10"),
+            ("internal/usage/log_change_linux.go",
+             "return time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)",
+             "return time.Unix(int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec))"),
+            ("internal/agent/pidesktop.go",
+             "return min(n, 1<<32-1)",
+             "var maxU32 int64 = 1<<32 - 1\n\tif int64(n) > maxU32 {\n\t\treturn int(maxU32)\n\t}\n\treturn n"),
+          ]
+          for path, old, new in patches:
+              p = Path(path)
+              if not p.exists():
+                  print("skip (missing):", path); continue
+              t = p.read_text()
+              if new in t:
+                  print("skip (already patched):", path); continue
+              if old not in t:
+                  print("WARN pattern changed:", path); continue
+              p.write_text(t.replace(old, new))
+              print("patched:", path)
+          PY
+
+      - name: Pack UI assets
+        run: go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+
+      - name: Cross-compile ${{ matrix.arch }}
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          go build -tags "nogui packedassets grpcnotrace" -trimpath \
+            -ldflags="-s -w -X main.version=$VERSION" -o magpie-linux-${{ matrix.arch }} .
+          file magpie-linux-${{ matrix.arch }}
+          sha256sum magpie-linux-${{ matrix.arch }}
+          ls -lh magpie-linux-${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-linux-${{ matrix.arch }}
+          path: magpie-linux-${{ matrix.arch }}
+          if-no-files-found: error
