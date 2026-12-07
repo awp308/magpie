@@ -1,0 +1,40 @@
+name: Build magpie CLI armv7
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.8'
+
+      - name: Pack UI assets
+        run: go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+
+      - name: Cross-compile linux/armv7 CLI
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: arm
+          GOARM: '7'
+        run: |
+          go build -tags "nogui packedassets grpcnotrace" \
+            -trimpath \
+            -ldflags="-s -w -X main.version=v0.1.5910" \
+            -o magpie-linux-armv7 .
+
+      - name: Verify binary
+        run: |
+          file magpie-linux-armv7
+          sha256sum magpie-linux-armv7
+          ls -lh magpie-linux-armv7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-linux-armv7
+          path: magpie-linux-armv7
+          if-no-files-found: error
