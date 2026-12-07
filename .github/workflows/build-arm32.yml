@@ -1,40 +1,98 @@
-name: Build magpie CLI armv7
+name: Build & Deploy magpie armv7
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 18 * * *'
 
 jobs:
-  build:
+  build-deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sync upstream source
+        run: |
+          git remote add upstream https://github.com/yetone/magpie.git || true
+          git fetch --tags upstream
+          git checkout -B build upstream/main
+          VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building upstream $VERSION"
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.8'
 
+      - name: Patch 32-bit bugs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          patches = [
+            ("internal/proc/peak_linux.go",
+             "return ru.Maxrss << 10",
+             "return int64(ru.Maxrss) << 10"),
+            ("internal/usage/log_change_linux.go",
+             "return time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)",
+             "return time.Unix(int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec))"),
+            ("internal/agent/pidesktop.go",
+             "return min(n, 1<<32-1)",
+             "var maxU32 int64 = 1<<32 - 1\n\tif int64(n) > maxU32 {\n\t\treturn int(maxU32)\n\t}\n\treturn n"),
+          ]
+          for path, old, new in patches:
+              p = Path(path)
+              t = p.read_text()
+              if new in t:
+                  print("skip (already patched):", path); continue
+              if old not in t:
+                  print("WARN pattern changed, check manually:", path); continue
+              p.write_text(t.replace(old, new))
+              print("patched:", path)
+          PY
+
       - name: Pack UI assets
         run: go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
 
-      - name: Cross-compile linux/armv7 CLI
+      - name: Cross-compile armv7
         env:
           CGO_ENABLED: '0'
           GOOS: linux
           GOARCH: arm
           GOARM: '7'
         run: |
-          go build -tags "nogui packedassets grpcnotrace" \
-            -trimpath \
-            -ldflags="-s -w -X main.version=v0.1.5910" \
-            -o magpie-linux-armv7 .
-
-      - name: Verify binary
-        run: |
+          go build -tags "nogui packedassets grpcnotrace" -trimpath \
+            -ldflags="-s -w -X main.version=$VERSION" -o magpie-linux-armv7 .
           file magpie-linux-armv7
           sha256sum magpie-linux-armv7
-          ls -lh magpie-linux-armv7
 
       - uses: actions/upload-artifact@v4
         with:
-          name: magpie-linux-armv7
+          name: magpie-armv7
           path: magpie-linux-armv7
-          if-no-files-found: error
+
+      - name: Deploy to router
+        env:
+          ROUTER_HOST: ${{ secrets.ROUTER_HOST }}
+          ROUTER_PORT: ${{ secrets.ROUTER_PORT }}
+          ROUTER_USER: ${{ secrets.ROUTER_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          REMOTE_PATH: ${{ secrets.REMOTE_PATH }}
+          RESTART_CMD: ${{ secrets.RESTART_CMD }}
+        run: |
+          DEST="${REMOTE_PATH:-/usr/local/bin/magpie}"
+          PORT="${ROUTER_PORT:-22}"
+          if [ -z "$ROUTER_HOST" ]; then
+            echo "ROUTER_HOST not set, skipping deploy"
+            exit 0
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$PORT" "$ROUTER_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$PORT" -i ~/.ssh/id_ed25519 "$ROUTER_USER@$ROUTER_HOST" \
+            "if [ -f '$DEST' ]; then cp '$DEST' '$DEST.bak' 2>/dev/null || true; fi"
+          scp -P "$PORT" -i ~/.ssh/id_ed25519 magpie-linux-armv7 "$ROUTER_USER@$ROUTER_HOST:/tmp/magpie.new"
+          ssh -p "$PORT" -i ~/.ssh/id_ed25519 "$ROUTER_USER@$ROUTER_HOST" \
+            "mv /tmp/magpie.new '$DEST' && chmod +x '$DEST' && '$DEST' version"
+          if [ -n "$RESTART_CMD" ]; then
+            ssh -p "$PORT" -i ~/.ssh/id_ed25519 "$ROUTER_USER@$ROUTER_HOST" "$RESTART_CMD"
+          fi
