@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: '0 18 * * *'
 
+permissions:
+  contents: write
+
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
@@ -69,6 +72,22 @@ jobs:
         with:
           name: magpie-armv7
           path: magpie-linux-armv7
+
+      - name: Publish to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${VERSION}-armv7"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" magpie-linux-armv7 --clobber --repo "$GITHUB_REPOSITORY"
+            echo "Updated release $TAG"
+          else
+            gh release create "$TAG" magpie-linux-armv7 \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "magpie armv7 $VERSION" \
+              --notes "Auto-built from upstream $VERSION. Static armv7 binary."
+            echo "Created release $TAG"
+          fi
 
       - name: Deploy to router
         env:
