@@ -41,6 +41,12 @@ jobs:
             ("internal/agent/pidesktop.go",
              "return min(n, 1<<32-1)",
              "var maxU32 int64 = 1<<32 - 1\n\tif int64(n) > maxU32 {\n\t\treturn int(maxU32)\n\t}\n\treturn n"),
+            ("internal/redact/sent_file.go",
+             "end > math.MaxUint32",
+             "uint64(end) > math.MaxUint32"),
+            ("internal/redact/known.go",
+             "len(g.at) >= math.MaxUint32",
+             "uint64(len(g.at)) >= math.MaxUint32"),
           ]
           for path, old, new in patches:
               p = Path(path)
