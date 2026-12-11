@@ -59,8 +59,10 @@ jobs:
               print("patched:", path)
           PY
 
-      - name: Pack UI assets
-        run: go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+      - name: Pack assets
+        run: |
+          go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+          go run ./build/datapack
 
       - name: Cross-compile armv7
         env:
